@@ -60,10 +60,83 @@ jobs:
         with:
           name: dev-linux-dist
           path: |
-            dist/*-linux-*.tar.gz
-            dist/*-linux-*.deb
-            dist/*-linux-*.AppImage
-            dist/*-linux-*.sha256
+            dist/*-linux-amd64.tar.gz
+            dist/*-linux-amd64.deb
+            dist/*-linux-amd64.AppImage
+            dist/*-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Cross compile Linux packages
+        shell: bash
+        run: |
+          targets=(aarch64-unknown-linux-gnu loongarch64-unknown-linux-gnu riscv64gc-unknown-linux-gnu)
+          rustup target add --toolchain stable "${targets[@]}"
+          rust_toolchain=$(rustup run stable rustc --print sysroot)
+          mkdir -p dist/cross
+          docker run --rm -i \
+            --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            --mount "type=bind,src=$PWD/dist/cross,dst=/out" \
+            --mount "type=bind,src=$rust_toolchain,dst=/opt/rust,readonly" \
+            --env "ARTIFACT_UID=$(id -u)" --env "ARTIFACT_GID=$(id -g)" \
+            --workdir /src debian:trixie-slim bash -euo pipefail -s -- "${targets[@]}" <<'BASH'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git gpgv pkg-config libfuse2t64 mmdebstrap debian-ports-archive-keyring \
+            gcc-aarch64-linux-gnu gcc-loongarch64-linux-gnu gcc-riscv64-linux-gnu
+          git config --global --add safe.directory /src
+          mkdir -p /opt/sysroots
+          export PATH="/opt/rust/bin:$PATH" CARGO_TARGET_DIR=/tmp/target DIST_DIR=/tmp/dist
+          dev_packages=(
+            base-files libc6-dev libx11-dev libxfixes-dev libxrandr-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libfontconfig-dev libsecret-1-dev libsqlite3-dev libdbus-1-dev libgtk-3-dev libavahi-client-dev
+          )
+          for target in "$@"; do
+            (
+              suite=trixie
+              apt_options=()
+              sources=(
+                'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main'
+                'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian-security trixie-security main'
+              )
+              case "$target" in
+                aarch64-*) gnu=aarch64-linux-gnu; arch=arm64 ;;
+                riscv64gc-*) gnu=riscv64-linux-gnu; arch=riscv64 ;;
+                loongarch64-*)
+                  gnu=loongarch64-linux-gnu; arch=loong64; suite=unstable
+                  apt_options=(--aptopt='APT::Key::gpgvcommand "/usr/libexec/mmdebstrap/gpgvnoexpkeysig"')
+                  sources=(
+                    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-ports-archive-keyring-removed.gpg,519759FBC670BFA6C87E42413AF65F93D6FBC5B9] https://snapshot.debian.org/archive/debian-ports/20250809T000000Z/ unstable main'
+                  ) ;;
+              esac
+              sysroot="/opt/sysroots/$arch"
+              mmdebstrap --mode=root --variant=extract --format=directory \
+                --skip=chroot/mount --architectures="$arch" --include="${dev_packages[*]}" \
+                "${apt_options[@]}" "$suite" "$sysroot" "${sources[@]}"
+              key=${target//-/_}
+              export "CARGO_TARGET_${key^^}_LINKER=${gnu}-gcc" "CC_${key}=${gnu}-gcc" "AR_${key}=${gnu}-ar"
+              export "CARGO_TARGET_${key^^}_RUSTFLAGS=-Clink-arg=--sysroot=$sysroot" "CFLAGS_${key}=--sysroot=$sysroot"
+              export "PKG_CONFIG_ALLOW_CROSS_${key}=1" "PKG_CONFIG_SYSROOT_DIR_${key}=$sysroot"
+              export "PKG_CONFIG_LIBDIR_${key}=$sysroot/usr/lib/$gnu/pkgconfig:$sysroot/usr/share/pkgconfig"
+              bash scripts/package_release.sh --target "$target"
+            )
+          done
+          shopt -s nullglob
+          for artifact in "$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.deb "$DIST_DIR"/*.AppImage "$DIST_DIR"/*.sha256; do
+            install -p -o "$ARTIFACT_UID" -g "$ARTIFACT_GID" -m "$(stat -c '%a' "$artifact")" "$artifact" /out/
+          done
+          BASH
+
+      - name: Upload Linux cross artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dev-linux-cross-dist
+          path: |
+            dist/cross/*.tar.gz
+            dist/cross/*.deb
+            dist/cross/*-linux-arm64.AppImage
+            dist/cross/*.sha256
           if-no-files-found: error
           retention-days: 1
 
