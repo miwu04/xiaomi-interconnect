@@ -11,9 +11,7 @@ on:
   # fork PR 会允许任意外部代码在本机运行。
 jobs:
   build-linux:
-    # 自托管运行器：本仓库在本机注册的 Linux x64 runner。
-    # 注意：不要对该 job 开放 fork PR 触发，否则任意外部代码会在本机执行。
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -141,6 +139,7 @@ jobs:
           retention-days: 1
 
   build-windows:
+    if: github.ref_name != 'ci/linux-cross-hosted-6fdb603'
     # 与 Linux 同机：通过 cargo-xwin 交叉编译 x86_64-pc-windows-msvc。
     # 着色器常量已预生成进 gpui_windows_patch（见 scripts/gen_gpui_shaders.sh），
     # CI 无需 Wine/fxc；仅需要 ~/.local/bin 下的 llvm-lib/lld-link/llvm-rc。
